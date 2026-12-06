@@ -34,12 +34,15 @@
     padding:12px 0; transition:opacity .2s; word-break:break-word; touch-action:manipulation;
   }
   li.done{ opacity:.28; text-decoration:line-through; text-decoration-thickness:2px; }
-  form{ margin-top:6px; }
+  form{ margin-top:6px; display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); }
   input{
-    width:100%; border:0; outline:0; background:transparent; color:var(--fg);
+    flex:1; min-width:0; border:0; outline:0; background:transparent; color:var(--fg);
     font:inherit; font-size:clamp(22px,6vw,30px); font-weight:500; padding:12px 0;
-    border-bottom:1px solid var(--line); user-select:text; -webkit-user-select:text;
+    user-select:text; -webkit-user-select:text;
   }
+  .rep{ background:none; border:0; color:var(--mute); font:inherit; font-size:16px; padding:10px 0 10px 8px; white-space:nowrap; }
+  .rep.on{ color:var(--fg); }
+  .rp{ font-size:.5em; opacity:.4; margin-left:8px; font-weight:400; }
   input::placeholder{ color:var(--mute); }
   footer{ padding:12px 28px 24px; display:flex; align-items:baseline; gap:14px; color:var(--mute); min-height:64px; }
   .temp{ font-size:34px; font-weight:600; color:var(--fg); letter-spacing:-0.03em; }
@@ -57,83 +60,139 @@
   <header id="head"><div class="day" id="day"></div><div class="date" id="date"></div></header>
   <main id="main">
     <ul id="list"></ul>
-    <form id="form" autocomplete="off"><input id="inp" placeholder="+" enterkeyhint="done" maxlength="120"></form>
+    <form id="form" autocomplete="off"><input id="inp" placeholder="+" enterkeyhint="done" maxlength="120"><button type="button" class="rep" id="rep">↻</button></form>
   </main>
   <footer id="wx"></footer>
   <div class="toast" id="toast"><span>Silindi</span><button id="undo">Geri al</button></div>
 
 <script>
 (function(){
-  var TKEY='gun.tasks.v1', WKEY='gun.weather.v1';
+  var TKEY='gun.tasks.v1', WKEY='gun.weather.v1', RKEY='gun.rec.v1';
   var tasks = {};
   try{ tasks = JSON.parse(localStorage.getItem(TKEY)||'{}'); }catch(e){}
+  var recs = [];
+  try{ recs = JSON.parse(localStorage.getItem(RKEY)||'[]'); }catch(e){}
   var weather = null;
   try{ weather = JSON.parse(localStorage.getItem(WKEY)||'null'); }catch(e){}
 
   var cur = new Date(); cur.setHours(12,0,0,0);
   function iso(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
-  function save(){ try{ localStorage.setItem(TKEY, JSON.stringify(tasks)); }catch(e){} }
+  function save(){ try{ localStorage.setItem(TKEY, JSON.stringify(tasks)); localStorage.setItem(RKEY, JSON.stringify(recs)); }catch(e){} }
   function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
 
   var $day=document.getElementById('day'), $date=document.getElementById('date'),
       $list=document.getElementById('list'), $form=document.getElementById('form'),
       $inp=document.getElementById('inp'), $wx=document.getElementById('wx'),
       $toast=document.getElementById('toast'), $undo=document.getElementById('undo'),
-      $main=document.getElementById('main');
+      $main=document.getElementById('main'), $rep=document.getElementById('rep');
+
+  /* tekrar kuralları: d=her gün, wd=hafta içi, w=her hafta, m=her ay */
+  function matches(r,k){
+    if(k<r.start || r.skip[k]) return false;
+    var p=k.split('-'), d=new Date(+p[0],+p[1]-1,+p[2],12),
+        q=r.start.split('-'), sd=new Date(+q[0],+q[1]-1,+q[2],12), wd=d.getDay();
+    if(r.rule==='d') return true;
+    if(r.rule==='wd') return wd>=1 && wd<=5;
+    if(r.rule==='w') return wd===sd.getDay();
+    if(r.rule==='m'){
+      var last=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
+      return d.getDate()===Math.min(sd.getDate(),last);
+    }
+    return false;
+  }
+  function itemsFor(k){
+    var out=[];
+    recs.forEach(function(r){ if(matches(r,k)) out.push({kind:'rec',r:r,id:r.id,t:r.t,d:!!r.done[k]}); });
+    (tasks[k]||[]).forEach(function(o){ out.push({kind:'one',o:o,id:o.id,t:o.t,d:!!o.d}); });
+    return out;
+  }
 
   function render(){
     $day.textContent = cur.toLocaleDateString('tr-TR',{weekday:'long'});
     $date.textContent = cur.toLocaleDateString('tr-TR',{day:'numeric',month:'long',year:'numeric'});
-    var arr = tasks[iso(cur)] || [];
     $list.innerHTML='';
-    arr.forEach(function(t){
+    itemsFor(iso(cur)).forEach(function(it){
       var li=document.createElement('li');
-      li.textContent=t.t; if(t.d) li.className='done';
-      bindItem(li,t);
+      li.textContent=it.t;
+      if(it.kind==='rec'){ var sp=document.createElement('span'); sp.className='rp'; sp.textContent='↻'; li.appendChild(sp); }
+      if(it.d) li.className='done';
+      bindItem(li,it);
       $list.appendChild(li);
     });
     renderWeather();
   }
 
-  /* tap = tamamlandı, uzun bas = sil */
-  function bindItem(li,t){
+  /* dokun = tamamlandı, uzun bas = sil */
+  function bindItem(li,it){
     var timer=null, fired=false;
     li.addEventListener('pointerdown',function(){
       fired=false;
-      timer=setTimeout(function(){ fired=true; if(navigator.vibrate) navigator.vibrate(20); remove(t.id); },600);
+      timer=setTimeout(function(){ fired=true; if(navigator.vibrate) navigator.vibrate(20); remove(it); },600);
     });
     ['pointerup','pointerleave','pointercancel'].forEach(function(ev){
       li.addEventListener(ev,function(){ clearTimeout(timer); });
     });
     li.addEventListener('click',function(){
       if(fired) return;
-      t.d=!t.d; save(); li.classList.toggle('done',t.d);
+      var k=iso(cur);
+      if(it.kind==='rec'){ it.r.done[k]=!it.r.done[k]; it.d=!!it.r.done[k]; }
+      else { it.o.d=!it.o.d; it.d=it.o.d; }
+      save(); li.classList.toggle('done',it.d);
     });
     li.addEventListener('contextmenu',function(e){ e.preventDefault(); });
   }
 
   var last=null, toastTimer=null;
-  function remove(id){
-    var k=iso(cur), arr=tasks[k]||[], i=arr.findIndex(function(x){return x.id===id;});
-    if(i<0) return;
-    last={k:k,i:i,t:arr[i]};
-    arr.splice(i,1); if(!arr.length) delete tasks[k];
-    save(); render();
+  function toast(){
     $toast.classList.add('on'); clearTimeout(toastTimer);
     toastTimer=setTimeout(function(){ $toast.classList.remove('on'); last=null; },4000);
   }
+  function remove(it){
+    var k=iso(cur);
+    if(it.kind==='one'){
+      var arr=tasks[k]||[], i=arr.findIndex(function(x){return x.id===it.id;});
+      if(i<0) return;
+      last={type:'one',k:k,i:i,t:arr[i]};
+      arr.splice(i,1); if(!arr.length) delete tasks[k];
+    }else{
+      var all=confirm('Bu görev tekrarlıyor.\n\nTamam = tüm tekrarlar silinsin\nİptal = sadece bu gün silinsin');
+      if(all){
+        var j=recs.indexOf(it.r);
+        last={type:'rec',r:it.r,i:j}; recs.splice(j,1);
+      }else{
+        it.r.skip[k]=true; last={type:'skip',r:it.r,k:k};
+      }
+    }
+    save(); render(); toast();
+  }
   $undo.addEventListener('click',function(){
     if(!last) return;
-    var arr=tasks[last.k]||(tasks[last.k]=[]);
-    arr.splice(Math.min(last.i,arr.length),0,last.t);
+    if(last.type==='one'){
+      var arr=tasks[last.k]||(tasks[last.k]=[]);
+      arr.splice(Math.min(last.i,arr.length),0,last.t);
+    }else if(last.type==='skip'){
+      delete last.r.skip[last.k];
+    }else{
+      recs.splice(Math.min(last.i,recs.length),0,last.r);
+    }
     last=null; save(); $toast.classList.remove('on'); render();
   });
 
+  /* ekleme + tekrar seçici */
+  var RULES=['','d','wd','w','m'];
+  var LABEL={'':'↻','d':'↻ her gün','wd':'↻ hafta içi','w':'↻ her hafta','m':'↻ her ay'};
+  var rule='';
+  function paintRule(){ $rep.textContent=LABEL[rule]; $rep.classList.toggle('on',!!rule); }
+  $rep.addEventListener('click',function(){
+    rule=RULES[(RULES.indexOf(rule)+1)%RULES.length]; paintRule();
+  });
   $form.addEventListener('submit',function(e){
     e.preventDefault();
     var v=$inp.value.trim(); if(!v) return;
-    var k=iso(cur); (tasks[k]||(tasks[k]=[])).push({id:uid(),t:v,d:false});
-    $inp.value=''; save(); render(); $main.scrollTop=$main.scrollHeight;
+    var k=iso(cur);
+    if(rule) recs.push({id:uid(),t:v,rule:rule,start:k,done:{},skip:{}});
+    else (tasks[k]||(tasks[k]=[])).push({id:uid(),t:v,d:false});
+    $inp.value=''; rule=''; paintRule(); save(); render(); $main.scrollTop=$main.scrollHeight;
   });
 
   /* gün değiştir: sağa/sola kaydır; başlığa dokun = bugün */
